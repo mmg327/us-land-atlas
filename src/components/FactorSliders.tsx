@@ -5,13 +5,15 @@ import type { FeatureWeight } from '../types';
 export interface FactorPreset {
   id: string;
   label: string;
+  // 10 features: domMig, popGrowth, incGrowth, supplySqueeze, priceToInc, landShare, mom3y, catchUp5y, borderSpill, climateSafe
   weights: number[];
 }
 
 export const FACTOR_PRESETS: FactorPreset[] = [
-  { id: 'migration', label: 'Migration Boom', weights: [1.2, 0.8, 0.6, 0.2, 0.1, 0.4, 0.0, 0.7] },
-  { id: 'value', label: 'Deep Value Catch-Up', weights: [0.5, 0.2, 0.3, 1.1, 0.1, 0.0, 1.2, 0.5] },
-  { id: 'supply', label: 'Supply Crunch', weights: [0.7, 0.5, 1.4, 0.1, 0.8, 0.3, 0.2, 0.4] },
+  { id: 'value', label: 'High-Rate Value', weights: [0.4, 0.2, 0.5, 0.3, 1.1, 0.0, 0.0, 1.2, 0.5, 0.4] },
+  { id: 'migration', label: 'Migration Boom', weights: [1.3, 0.8, 0.5, 0.6, 0.2, 0.1, 0.5, 0.0, 0.8, 0.1] },
+  { id: 'climate', label: 'Climate-Safe Growth', weights: [0.7, 0.4, 0.6, 0.4, 0.6, 0.1, 0.2, 0.4, 0.5, 1.4] },
+  { id: 'supply', label: 'Supply Crunch', weights: [0.6, 0.5, 0.5, 1.4, 0.1, 0.8, 0.3, 0.2, 0.4, 0.2] },
 ];
 
 interface FactorSlidersProps {
@@ -38,7 +40,7 @@ export const FactorSliders: React.FC<FactorSlidersProps> = ({
       <div className="flex items-center justify-between">
         <div className="flex items-center gap-1.5 text-xs font-semibold text-emerald-300">
           <Sliders className="h-3.5 w-3.5" />
-          <span>Custom Factor Weights</span>
+          <span>10-Signal Factor Lab</span>
         </div>
         <button
           onClick={onResetToML}
@@ -50,12 +52,12 @@ export const FactorSliders: React.FC<FactorSlidersProps> = ({
         </button>
       </div>
 
-      {/* Quick Presets */}
-      <div className="flex flex-wrap gap-1.5">
+      {/* Macro Regime Presets */}
+      <div className="grid grid-cols-2 gap-1.5">
         {FACTOR_PRESETS.map((p) => (
           <button
             key={p.id}
-            onClick={() => onChange([...p.weights])}
+            onClick={() => onChange(p.weights.slice(0, features.length))}
             className="rounded-md border border-slate-700 bg-slate-800/80 px-2 py-1 text-[10px] font-medium text-slate-300 transition hover:border-emerald-500/60 hover:text-emerald-200"
           >
             {p.label}
@@ -64,7 +66,7 @@ export const FactorSliders: React.FC<FactorSlidersProps> = ({
       </div>
 
       {/* Individual Factor Sliders */}
-      <div className="space-y-2.5 pt-1">
+      <div className="space-y-2 pt-1">
         {features.map((f, idx) => {
           const w = weights[idx] ?? f.ridgeBeta;
           return (
@@ -96,7 +98,7 @@ export const FactorSliders: React.FC<FactorSlidersProps> = ({
         })}
       </div>
       <p className="text-[10px] leading-relaxed text-slate-500">
-        Adjusting sliders recalculates predicted excess growth across all 2,659 counties instantaneously in your browser.
+        Instantly re-ranks all 2,659 counties in your browser across migration, income, permits, border spillover, and FEMA climate risk.
       </p>
     </div>
   );

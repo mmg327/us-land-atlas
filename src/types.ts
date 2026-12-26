@@ -58,12 +58,25 @@ export interface BacktestWindow {
 
 export interface BacktestSummary {
   totalOosObservations: number;
+  oosRmse?: number;
   windows: BacktestWindow[];
   spearman: number;
   topDecileAlpha: number;
   bottomDecileAlpha: number;
   decileSpread: number;
   topQuartileHitRate: number;
+}
+
+export interface FarmModelMeta {
+  horizon: string;
+  features: { key: string; label: string; desc: string; ridgeBeta: number }[];
+  backtest: {
+    observations: number;
+    spearman: number;
+    topQuartileAlpha: number;
+    bottomQuartileAlpha: number;
+    spread: number;
+  };
 }
 
 export interface DriverContribution {
@@ -80,9 +93,12 @@ export interface TopPredictedCounty {
   landPerAcre25: number | null;
   landShare: number | null;
   forecastExcessCagr: number;
+  ciHalf?: number | null;
   percentile: number;
   domMigRate: number;
   popGrowth3y: number;
+  femaScore?: number | null;
+  income?: number | null;
   topDrivers: DriverContribution[];
 }
 
@@ -102,6 +118,7 @@ export interface NationalDataset {
     features: FeatureWeight[];
     backtest: BacktestSummary;
     topPredictedCounties: TopPredictedCounty[];
+    farmModel?: FarmModelMeta;
   };
   sources: { name: string; url: string }[];
 }
@@ -118,6 +135,10 @@ export interface StateRecord {
   latestFarm: number | null;
   latestResPerAcre: number | null;
   latestLandShare: number | null;
+  cropCashRent?: number | null;
+  pastureCashRent?: number | null;
+  agCapRate?: number | null;
+  farmForecastExcess?: number | null;
   forecastExcessCagr: number | null;
   domMigRate: number | null;
   countyCount: number;
@@ -130,31 +151,55 @@ export interface CountyRecord {
   sf: string; // state FIPS
   pop: number;
   pop10: number | null;
-  la12: number | null; // residential land $/acre 2012
+  inc?: number | null; // 2023 SAIPE median household income
+  incG?: number | null; // 4-yr income CAGR %
+  la12: number | null;
   la17: number | null;
   la22: number | null;
   la25: number | null;
-  lot22: number | null; // standardized 1/4-acre lot value
-  ls: number | null; // land share %
+  lot22: number | null;
+  ls: number | null;
   cagr5: number | null;
   cagr10: number | null;
   cagr25: number | null;
   hpi: Record<string, number>;
-  fc: number | null; // ML predicted excess CAGR %/yr
-  fcR: number | null; // Ridge component
-  fcG: number | null; // GBDT component
-  pct: number | null; // percentile 0..100
-  mig: number | null; // net domestic migration %/yr
-  pg3: number | null; // 3-yr pop growth %/yr
-  prm: number | null; // building permits per 1k residents
-  z: number[] | null; // 8 standardized factor z-scores
+  fc: number | null;
+  ci?: number | null; // ± uncertainty band %/yr
+  fcR: number | null;
+  fcG: number | null;
+  pct: number | null;
+  mig: number | null;
+  pg3: number | null;
+  prm: number | null;
+  fema?: number | null; // FEMA NRI score 0..100
+  femaR?: string | null; // FEMA rating text
+  femaH?: string | null; // Top hazard
+  rc?: number | null; // USDA county cropland cash rent $/ac
+  rp?: number | null; // USDA county pasture cash rent $/ac
+  zc?: number; // ZIP code count
+  z: number[] | null;
   drv: DriverContribution[] | null;
 }
+
+export interface ZipLandRecord {
+  z: string; // 5-digit ZIP
+  ac: number; // $/acre
+  lot: number | null; // 1/4-acre lot value
+  ls: number | null; // land share %
+  g10: number | null; // 2012-2022 CAGR %
+}
+
+export type BacktestReplayData = Record<string, Record<string, [number, number]>>;
+
+export type ReplayMetric = 'predicted' | 'actual' | 'error';
 
 export type MapMode =
   | 'forecast_ml'
   | 'forecast_custom'
+  | 'farm_forecast'
+  | 'backtest_replay'
   | 'res_land'
   | 'res_share'
+  | 'fema_risk'
   | 'farm_land'
   | 'county_cagr';

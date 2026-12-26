@@ -1,8 +1,11 @@
-import React from 'react';
-import { ArrowUpRight, Building2, MapPin, Sprout, TrendingUp, Users } from 'lucide-react';
-import type { CountyRecord, FeatureWeight, NationalDataset, StateRecord } from '../types';
+import React, { useEffect, useState } from 'react';
+import { ArrowUpRight, Building2, DollarSign, MapPin, ShieldAlert, Sprout, TrendingUp, Users } from 'lucide-react';
+import type { BacktestReplayData, CountyRecord, FeatureWeight, NationalDataset, StateRecord, ZipLandRecord } from '../types';
 import { adjustForInflation, fmtInt, fmtPct, fmtUsd } from '../utils/format';
 import { TimeSeriesChart } from './TimeSeriesChart';
+
+// In-memory cache for lazy-loaded per-state ZIP files (~25 KB each)
+const zipStateCache: Record<string, Record<string, ZipLandRecord[]>> = {};
 
 interface RegionInspectorProps {
   selectedFips: string | null;
@@ -11,6 +14,7 @@ interface RegionInspectorProps {
   national: NationalDataset;
   states: Record<string, StateRecord>;
   counties: Record<string, CountyRecord>;
+  backtestReplay: BacktestReplayData | null;
   customScores: Record<string, number>;
   customWeights: number[];
   isCustomMode: boolean;
@@ -24,11 +28,15 @@ export const RegionInspector: React.FC<RegionInspectorProps> = ({
   national,
   states,
   counties,
+  backtestReplay,
   customScores,
   customWeights,
   isCustomMode,
   onSelect,
 }) => {
+  const [countyZips, setCountyZips] = useState<ZipLandRecord[] | null>(null);
+  const [zipLoading, setZipLoading] = useState(false);
+
   const county = selectedLevel === 'county' && selectedFips ? counties[selectedFips] : null;
   const state =
     selectedLevel === 'state' && selectedFips
@@ -37,24 +45,53 @@ export const RegionInspector: React.FC<RegionInspectorProps> = ({
       ? states[county.sf]
       : null;
 
-  // Empty state: show quick highlights + top picks
+  // Lazy-load ZIP codes for the selected county's state
+  useEffect(() => {
+    if (!county || !county.zc) {
+      setCountyZips(null);
+      return;
+    }
+    const stFips = county.sf;
+    if (zipStateCache[stFips]) {
+      setCountyZips(zipStateCache[stFips][county.f] ?? []);
+      return;
+    }
+    let cancelled = false;
+    setZipLoading(true);
+    fetch(`./data/zips/${stFips}.json`)
+      .then((r) => (r.ok ? r.json() : {}))
+      .then((data: Record<string, ZipLandRecord[]>) => {
+        zipStateCache[stFips] = data;
+        if (!cancelled) setCountyZips(data[county.f] ?? []);
+      })
+      .catch(() => {
+        if (!cancelled) setCountyZips([]);
+      })
+      .finally(() => {
+        if (!cancelled) setZipLoading(false);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [county?.f, county?.sf, county?.zc]);
+
+  // Empty state: U.S. Overview
   if (!county && !state) {
     return (
       <div className="flex h-full flex-col gap-4 overflow-y-auto p-4">
         <div>
           <span className="inline-flex items-center gap-1 rounded-full border border-emerald-500/30 bg-emerald-500/10 px-2 py-0.5 text-[10px] font-semibold uppercase tracking-wider text-emerald-300">
-            U.S. Overview
+            U.S. Overview · v2
           </span>
-          <h2 className="mt-1.5 text-base font-semibold text-white">Select a County or State</h2>
+          <h2 className="mt-1.5 text-base font-semibold text-white">Tap Any County or State</h2>
           <p className="mt-1 text-xs leading-relaxed text-slate-400">
-            Click anywhere on the map to inspect historical land price trajectories, land-share leverage, and ML growth drivers.
+            Zoom in and tap anywhere on the map to inspect ZIP-code land prices, household income, FEMA climate risk, cash rents, and 10-signal ML drivers.
           </p>
         </div>
 
-        {/* Backtest Proof Snapshot */}
         <div className="rounded-xl border border-slate-800 bg-slate-900/70 p-3.5">
           <div className="text-[11px] font-semibold uppercase tracking-wider text-slate-400">
-            Out-of-Sample Model Signal (2018–2025)
+            10-Signal OOS Backtest (2018–2025)
           </div>
           <div className="mt-2.5 grid grid-cols-2 gap-2.5">
             <div className="rounded-lg bg-slate-950/70 p-2.5">
@@ -71,11 +108,10 @@ export const RegionInspector: React.FC<RegionInspectorProps> = ({
             </div>
           </div>
           <p className="mt-2 text-[11px] text-slate-400">
-            Validated strictly out-of-sample across {fmtInt(national.model.backtest.totalOosObservations)} county-year horizons.
+            Spearman ρ = <span className="font-mono text-slate-200">{national.model.backtest.spearman}</span> across {fmtInt(national.model.backtest.totalOosObservations)} out-of-sample county-years.
           </p>
         </div>
 
-        {/* Top 8 Predicted Counties */}
         <div className="space-y-2">
           <div className="text-[11px] font-semibold uppercase tracking-wider text-slate-400">
             Top Predicted Markets (Pop ≥ 25k)
@@ -92,7 +128,7 @@ export const RegionInspector: React.FC<RegionInspectorProps> = ({
                     {c.name}, <span className="text-slate-400">{c.state}</span>
                   </div>
                   <div className="text-[10px] text-slate-400">
-                    Pop {fmtInt(c.pop)} · Mig {fmtPct(c.domMigRate, true, 1)}/yr
+                    Pop {fmtInt(c.pop)} · {c.income ? `Inc ${fmtUsd(c.income, true)}` : `Mig ${fmtPct(c.domMigRate, true, 1)}/yr`}
                   </div>
                 </div>
                 <div className="text-right">
@@ -100,7 +136,7 @@ export const RegionInspector: React.FC<RegionInspectorProps> = ({
                     {fmtPct(c.forecastExcessCagr, true, 2)}/yr
                   </div>
                   <div className="text-[10px] text-slate-500">
-                    {c.landPerAcre25 ? `${fmtUsd(c.landPerAcre25, true)}/ac` : '—'}
+                    {c.ciHalf ? `±${c.ciHalf}%` : ''} · FEMA {c.femaScore ?? '—'}
                   </div>
                 </div>
               </button>
@@ -116,37 +152,24 @@ export const RegionInspector: React.FC<RegionInspectorProps> = ({
     const activeScore = isCustomMode ? customScores[county.f] ?? null : county.fc;
     const features: FeatureWeight[] = national.model.features;
 
-    // Factor contributions for bar chart
     const contributions =
       county.z && features.length === county.z.length
         ? features
-            .map((feat, i) => {
-              const weight = isCustomMode ? customWeights[i] : feat.ridgeBeta;
-              return {
-                key: feat.key,
-                label: feat.short,
-                impact: weight * county.z![i],
-                z: county.z![i],
-              };
-            })
+            .map((feat, i) => ({
+              key: feat.key,
+              label: feat.short,
+              impact: (isCustomMode ? customWeights[i] : feat.ridgeBeta) * county.z![i],
+            }))
             .sort((a, b) => Math.abs(b.impact) - Math.abs(a.impact))
         : [];
-
     const maxAbsImpact = Math.max(0.5, ...contributions.map((c) => Math.abs(c.impact)));
 
-    // Historical HPI chart (rebased to 2000=100 or earliest available)
-    const hpiYears = Object.keys(county.hpi)
-      .map(Number)
-      .sort((a, b) => a - b);
-    const hpiSeries = hpiYears.map((yr) => {
-      const val = county.hpi[String(yr)];
-      return {
-        x: yr,
-        y: useReal ? adjustForInflation(val, yr, national.cpi, national.cpiBaseYear, true) || val : val,
-      };
-    });
+    const hpiYears = Object.keys(county.hpi).map(Number).sort((a, b) => a - b);
+    const hpiSeries = hpiYears.map((yr) => ({
+      x: yr,
+      y: useReal ? adjustForInflation(county.hpi[String(yr)], yr, national.cpi, national.cpiBaseYear, true) || county.hpi[String(yr)] : county.hpi[String(yr)],
+    }));
 
-    // Land $/acre trajectory (2012, 2017, 2022, 2025)
     const landPoints = [
       { x: 2012, v: county.la12 },
       { x: 2017, v: county.la17 },
@@ -159,8 +182,24 @@ export const RegionInspector: React.FC<RegionInspectorProps> = ({
         y: adjustForInflation(p.v, p.x, national.cpi, national.cpiBaseYear, useReal) || (p.v as number),
       }));
 
+    // County's personal historical backtest replay track record
+    const countyReplayRows = backtestReplay
+      ? Object.entries(backtestReplay)
+          .map(([horizon, map]) => (map[county.f] ? { horizon, pred: map[county.f][0], actual: map[county.f][1] } : null))
+          .filter((x): x is NonNullable<typeof x> => x !== null)
+      : [];
+
+    const femaColor =
+      county.fema == null
+        ? 'text-slate-300'
+        : county.fema < 40
+        ? 'text-emerald-400'
+        : county.fema < 75
+        ? 'text-amber-300'
+        : 'text-rose-400';
+
     return (
-      <div className="flex h-full flex-col gap-4 overflow-y-auto p-4">
+      <div className="flex h-full flex-col gap-3.5 overflow-y-auto p-4">
         {/* Header */}
         <div className="flex items-start justify-between gap-2">
           <div>
@@ -188,81 +227,95 @@ export const RegionInspector: React.FC<RegionInspectorProps> = ({
           )}
         </div>
 
-        {/* KPI Grid */}
+        {/* 6-Card KPI Grid */}
         <div className="grid grid-cols-2 gap-2">
-          <div className="rounded-xl border border-slate-800 bg-slate-900/70 p-3">
+          <div className="rounded-xl border border-slate-800 bg-slate-900/70 p-2.5">
             <div className="flex items-center gap-1 text-[10px] text-slate-400">
               <TrendingUp className="h-3 w-3 text-emerald-400" />
-              {isCustomMode ? 'Custom Factor Score' : 'Forecast vs. U.S. Avg'}
+              {isCustomMode ? 'Custom Score' : 'Forecast vs. Avg'}
             </div>
-            <div
-              className={`mt-1 font-mono text-lg font-bold ${
-                (activeScore ?? 0) >= 0 ? 'text-emerald-400' : 'text-rose-400'
-              }`}
-            >
+            <div className={`mt-1 font-mono text-base font-bold ${(activeScore ?? 0) >= 0 ? 'text-emerald-400' : 'text-rose-400'}`}>
               {activeScore !== null ? `${fmtPct(activeScore, true, 2)}/yr` : '—'}
             </div>
-            {!isCustomMode && county.fcR !== null && county.fcG !== null && (
+            {!isCustomMode && county.ci != null && (
               <div className="mt-0.5 text-[10px] text-slate-500">
-                Ridge {fmtPct(county.fcR, true, 1)} · GBDT {fmtPct(county.fcG, true, 1)}
+                80% band: ±{county.ci}%/yr
               </div>
             )}
           </div>
 
-          <div className="rounded-xl border border-slate-800 bg-slate-900/70 p-3">
+          <div className="rounded-xl border border-slate-800 bg-slate-900/70 p-2.5">
             <div className="flex items-center gap-1 text-[10px] text-slate-400">
               <Building2 className="h-3 w-3 text-amber-400" />
-              Res. Land Value (2025 est.)
+              Res. Land (2025 est.)
             </div>
-            <div className="mt-1 font-mono text-lg font-bold text-white">
+            <div className="mt-1 font-mono text-base font-bold text-white">
               {county.la25 ? `${fmtUsd(county.la25, true)}/ac` : '—'}
             </div>
             <div className="mt-0.5 text-[10px] text-slate-500">
-              {county.ls !== null ? `Land Share: ${county.ls}% of home` : 'No FHFA land share'}
+              {county.ls !== null ? `Land Share: ${county.ls}%` : 'No FHFA share'}
             </div>
           </div>
 
-          <div className="rounded-xl border border-slate-800 bg-slate-900/70 p-3">
+          <div className="rounded-xl border border-slate-800 bg-slate-900/70 p-2.5">
+            <div className="flex items-center gap-1 text-[10px] text-slate-400">
+              <DollarSign className="h-3 w-3 text-emerald-300" />
+              Med. Household Income
+            </div>
+            <div className="mt-1 font-mono text-sm font-bold text-slate-100">
+              {county.inc ? fmtUsd(county.inc) : '—'}
+            </div>
+            <div className="mt-0.5 text-[10px] text-slate-500">
+              {county.incG != null ? `4y growth: ${fmtPct(county.incG, true, 1)}/yr` : 'Census SAIPE'}
+            </div>
+          </div>
+
+          <div className="rounded-xl border border-slate-800 bg-slate-900/70 p-2.5">
+            <div className="flex items-center gap-1 text-[10px] text-slate-400">
+              <ShieldAlert className="h-3 w-3 text-amber-400" />
+              FEMA Climate Risk
+            </div>
+            <div className={`mt-1 font-mono text-sm font-bold ${femaColor}`}>
+              {county.fema != null ? `${county.fema} / 100` : '—'}
+            </div>
+            <div className="mt-0.5 truncate text-[10px] text-slate-500" title={county.femaH || ''}>
+              {county.femaR ? `${county.femaR} · ${county.femaH}` : 'FEMA NRI v1.20'}
+            </div>
+          </div>
+
+          <div className="rounded-xl border border-slate-800 bg-slate-900/70 p-2.5">
             <div className="flex items-center gap-1 text-[10px] text-slate-400">
               <Users className="h-3 w-3 text-sky-400" />
-              Net Domestic Migration
+              Domestic Migration
             </div>
-            <div
-              className={`mt-1 font-mono text-base font-bold ${
-                (county.mig ?? 0) >= 0 ? 'text-sky-300' : 'text-rose-300'
-              }`}
-            >
+            <div className={`mt-1 font-mono text-sm font-bold ${(county.mig ?? 0) >= 0 ? 'text-sky-300' : 'text-rose-300'}`}>
               {county.mig !== null ? `${fmtPct(county.mig, true, 2)}/yr` : '—'}
             </div>
-            <div className="mt-0.5 text-[10px] text-slate-500">
-              Pop {fmtInt(county.pop)} ({fmtPct(county.pg3, true, 1)}/yr)
-            </div>
+            <div className="mt-0.5 text-[10px] text-slate-500">Pop {fmtInt(county.pop)}</div>
           </div>
 
-          <div className="rounded-xl border border-slate-800 bg-slate-900/70 p-3">
-            <div className="text-[10px] text-slate-400">Historical Appreciation</div>
-            <div className="mt-1 font-mono text-base font-bold text-slate-100">
-              {county.cagr5 !== null ? `${fmtPct(county.cagr5, false, 1)}/yr` : '—'}
-              <span className="ml-1 text-[10px] font-normal text-slate-400">(5y)</span>
+          <div className="rounded-xl border border-slate-800 bg-slate-900/70 p-2.5">
+            <div className="flex items-center gap-1 text-[10px] text-slate-400">
+              <Sprout className="h-3 w-3 text-emerald-400" />
+              USDA Cash Rent (2026)
+            </div>
+            <div className="mt-1 font-mono text-sm font-bold text-slate-100">
+              {county.rc ? `${fmtUsd(county.rc)}/ac` : county.rp ? `${fmtUsd(county.rp)}/ac` : '—'}
             </div>
             <div className="mt-0.5 text-[10px] text-slate-500">
-              10y: {fmtPct(county.cagr10, false, 1)} · 25y: {fmtPct(county.cagr25, false, 1)}
+              {county.rc ? `Crop${county.rp ? ` · Past ${fmtUsd(county.rp)}` : ''}` : county.rp ? 'Pasture rent' : 'Urban / No USDA data'}
             </div>
           </div>
         </div>
 
-        {/* Factor Drivers Breakdown */}
+        {/* Why This County Scores Here */}
         {contributions.length > 0 && (
-          <div className="rounded-xl border border-slate-800 bg-slate-900/60 p-3.5">
+          <div className="rounded-xl border border-slate-800 bg-slate-900/60 p-3">
             <div className="flex items-center justify-between">
-              <h3 className="text-xs font-semibold text-slate-200">
-                Why This County Scores Here
-              </h3>
-              <span className="text-[10px] text-slate-500">
-                {isCustomMode ? 'Custom weights' : 'Ridge factor attribution'}
-              </span>
+              <h3 className="text-xs font-semibold text-slate-200">Top Forecast Drivers</h3>
+              <span className="text-[10px] text-slate-500">{isCustomMode ? 'Custom weights' : '10-Signal Ridge'}</span>
             </div>
-            <div className="mt-2.5 space-y-2">
+            <div className="mt-2 space-y-1.5">
               {contributions.slice(0, 6).map((d) => {
                 const pctW = Math.min(100, (Math.abs(d.impact) / maxAbsImpact) * 100);
                 const pos = d.impact >= 0;
@@ -276,10 +329,7 @@ export const RegionInspector: React.FC<RegionInspectorProps> = ({
                       </span>
                     </div>
                     <div className="h-1.5 w-full overflow-hidden rounded-full bg-slate-800">
-                      <div
-                        className={`h-full rounded-full ${pos ? 'bg-emerald-500' : 'bg-rose-500'}`}
-                        style={{ width: `${pctW}%` }}
-                      />
+                      <div className={`h-full rounded-full ${pos ? 'bg-emerald-500' : 'bg-rose-500'}`} style={{ width: `${pctW}%` }} />
                     </div>
                   </div>
                 );
@@ -288,75 +338,118 @@ export const RegionInspector: React.FC<RegionInspectorProps> = ({
           </div>
         )}
 
+        {/* ZIP-Code Residential Land Drill-Down! */}
+        {(zipLoading || (countyZips && countyZips.length > 0)) && (
+          <div className="rounded-xl border border-amber-500/25 bg-slate-900/60 p-3">
+            <div className="flex items-center justify-between">
+              <h3 className="text-xs font-semibold text-amber-300">
+                ZIP-Code Land Drill-Down ({countyZips?.length ?? county.zc} ZIPs)
+              </h3>
+              <span className="text-[10px] text-slate-500">FHFA WP 19-01</span>
+            </div>
+            {zipLoading ? (
+              <div className="py-3 text-center text-[11px] text-slate-400">Loading ZIP codes...</div>
+            ) : (
+              <div className="mt-2 max-h-44 overflow-y-auto">
+                <table className="w-full text-left text-[11px]">
+                  <thead className="sticky top-0 bg-slate-900 text-[10px] text-slate-400">
+                    <tr>
+                      <th className="py-1">ZIP</th>
+                      <th className="py-1 text-right">$/Acre</th>
+                      <th className="py-1 text-right">1/4 Ac Lot</th>
+                      <th className="py-1 text-right">Land %</th>
+                      <th className="py-1 text-right">10y/yr</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-slate-800/70 font-mono">
+                    {countyZips!.slice(0, 20).map((z) => (
+                      <tr key={z.z} className="hover:bg-slate-800/50">
+                        <td className="py-1 font-semibold text-slate-200">{z.z}</td>
+                        <td className="py-1 text-right text-amber-200">{fmtUsd(z.ac, true)}</td>
+                        <td className="py-1 text-right text-slate-300">{z.lot ? fmtUsd(z.lot, true) : '—'}</td>
+                        <td className="py-1 text-right text-slate-400">{z.ls != null ? `${z.ls}%` : '—'}</td>
+                        <td className={`py-1 text-right ${(z.g10 ?? 0) >= 0 ? 'text-emerald-400' : 'text-rose-400'}`}>
+                          {z.g10 != null ? `${z.g10 > 0 ? '+' : ''}${z.g10}%` : '—'}
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            )}
+          </div>
+        )}
+
+        {/* Personal County Backtest Track Record */}
+        {countyReplayRows.length > 0 && (
+          <div className="rounded-xl border border-slate-800 bg-slate-900/60 p-3">
+            <h3 className="text-xs font-semibold text-slate-200">Past Model Calls on {county.n}</h3>
+            <div className="mt-2 space-y-1 font-mono text-[11px]">
+              {countyReplayRows.map((r) => (
+                <div key={r.horizon} className="flex items-center justify-between rounded bg-slate-950/60 px-2 py-1">
+                  <span className="text-slate-400">{r.horizon}</span>
+                  <span>
+                    Pred{' '}
+                    <span className={r.pred >= 0 ? 'text-emerald-400' : 'text-rose-400'}>
+                      {fmtPct(r.pred, true, 1)}
+                    </span>
+                  </span>
+                  <span>
+                    Actual{' '}
+                    <span className={r.actual >= 0 ? 'text-sky-300' : 'text-amber-300'}>
+                      {fmtPct(r.actual, true, 1)}
+                    </span>
+                  </span>
+                </div>
+              ))}
+            </div>
+          </div>
+        )}
+
         {/* Residential Land $/Acre (2012-2025) */}
         {landPoints.length >= 2 && (
           <div className="rounded-xl border border-slate-800 bg-slate-900/60 p-3">
             <div className="mb-1 flex items-center justify-between">
-              <h3 className="text-xs font-semibold text-slate-200">
-                Residential Land $/Acre (2012–2025)
-              </h3>
+              <h3 className="text-xs font-semibold text-slate-200">Residential Land $/Acre (2012–2025)</h3>
               <span className="text-[10px] text-slate-500">{useReal ? `Real ${national.cpiBaseYear}$` : 'Nominal'}</span>
             </div>
             <TimeSeriesChart
-              height={150}
+              height={140}
               series={[{ id: 'cty-land', name: 'Land $/acre', color: '#f59e0b', data: landPoints, area: true }]}
               yFormat={(v) => fmtUsd(v, true)}
             />
           </div>
         )}
 
-        {/* Long-Run County HPI (1990-2025) */}
+        {/* Long-Run County HPI */}
         {hpiSeries.length >= 3 && (
           <div className="rounded-xl border border-slate-800 bg-slate-900/60 p-3">
             <div className="mb-1 flex items-center justify-between">
               <h3 className="text-xs font-semibold text-slate-200">
                 FHFA County Price Index ({hpiYears[0]}–{hpiYears[hpiYears.length - 1]})
               </h3>
-              <span className="text-[10px] text-slate-500">{useReal ? 'Inflation-Adjusted' : 'Nominal Index'}</span>
+              <span className="text-[10px] text-slate-500">{useReal ? 'Real' : 'Nominal'}</span>
             </div>
             <TimeSeriesChart
-              height={160}
+              height={145}
               series={[{ id: 'cty-hpi', name: 'FHFA HPI', color: '#38bdf8', data: hpiSeries, area: true }]}
               yFormat={(v) => String(Math.round(v))}
             />
-          </div>
-        )}
-
-        {/* State Farmland Context */}
-        {state?.latestFarm && (
-          <div className="flex items-center justify-between rounded-xl border border-slate-800 bg-slate-900/50 px-3.5 py-2.5">
-            <div className="flex items-center gap-2">
-              <Sprout className="h-4 w-4 text-emerald-400" />
-              <div>
-                <div className="text-xs font-medium text-slate-200">{state.name} Farmland Context</div>
-                <div className="text-[10px] text-slate-400">2026 USDA avg: {fmtUsd(state.latestFarm)}/acre</div>
-              </div>
-            </div>
-            <button
-              onClick={() => onSelect(state.fips, 'state')}
-              className="rounded-md border border-slate-700 bg-slate-800 px-2 py-1 text-[11px] font-medium text-slate-200 hover:border-emerald-500/50"
-            >
-              View State
-            </button>
           </div>
         )}
       </div>
     );
   }
 
-  // STATE DETAIL VIEW (1950-2026 Farmland + 2012-2025 Residential Land!)
+  // STATE DETAIL VIEW
   if (state) {
-    const farmYears = Object.keys(state.farm)
-      .map(Number)
-      .sort((a, b) => a - b);
+    const farmYears = Object.keys(state.farm).map(Number).sort((a, b) => a - b);
     const farmSeries = farmYears.map((yr) => ({
       x: yr,
       y: adjustForInflation(state.farm[String(yr)], yr, national.cpi, national.cpiBaseYear, useReal) || state.farm[String(yr)],
     }));
 
-    const resYears = Object.keys(state.resLandPerAcre)
-      .map(Number)
-      .sort((a, b) => a - b);
+    const resYears = Object.keys(state.resLandPerAcre).map(Number).sort((a, b) => a - b);
     const resSeries = resYears.map((yr) => ({
       x: yr,
       y: adjustForInflation(state.resLandPerAcre[String(yr)], yr, national.cpi, national.cpiBaseYear, useReal) || state.resLandPerAcre[String(yr)],
@@ -367,14 +460,8 @@ export const RegionInspector: React.FC<RegionInspectorProps> = ({
       .sort((a, b) => (b.fc ?? -99) - (a.fc ?? -99))
       .slice(0, 5);
 
-    const farm1950 = state.farm['1950'];
-    const farmLatest = state.latestFarm;
-    const farmReal1950 = farm1950 ? adjustForInflation(farm1950, 1950, national.cpi, national.cpiBaseYear, true) : null;
-    const farmRealCagr =
-      farmReal1950 && farmLatest ? ((farmLatest / farmReal1950) ** (1 / 76) - 1) * 100 : null;
-
     return (
-      <div className="flex h-full flex-col gap-4 overflow-y-auto p-4">
+      <div className="flex h-full flex-col gap-3.5 overflow-y-auto p-4">
         <div>
           <span className="text-[10px] font-semibold uppercase tracking-wider text-emerald-400">
             State Profile · {state.abbr}
@@ -383,60 +470,58 @@ export const RegionInspector: React.FC<RegionInspectorProps> = ({
         </div>
 
         <div className="grid grid-cols-2 gap-2">
-          <div className="rounded-xl border border-slate-800 bg-slate-900/70 p-3">
-            <div className="text-[10px] text-slate-400">2026 Farmland $/Acre</div>
-            <div className="mt-1 font-mono text-lg font-bold text-emerald-400">
+          <div className="rounded-xl border border-slate-800 bg-slate-900/70 p-2.5">
+            <div className="text-[10px] text-slate-400">2026 Farmland $/Ac</div>
+            <div className="mt-1 font-mono text-base font-bold text-emerald-400">
               {state.latestFarm ? fmtUsd(state.latestFarm) : '—'}
             </div>
             <div className="mt-0.5 text-[10px] text-slate-500">
-              {farmRealCagr !== null ? `1950–2026 real: ${fmtPct(farmRealCagr, true, 1)}/yr` : 'USDA NASS'}
+              {state.cropCashRent ? `Crop Rent: ${fmtUsd(state.cropCashRent)}/ac` : 'USDA NASS'}
             </div>
           </div>
 
-          <div className="rounded-xl border border-slate-800 bg-slate-900/70 p-3">
-            <div className="text-[10px] text-slate-400">2025 Res. Land $/Acre</div>
-            <div className="mt-1 font-mono text-lg font-bold text-amber-300">
+          <div className="rounded-xl border border-slate-800 bg-slate-900/70 p-2.5">
+            <div className="text-[10px] text-slate-400">Farmland Cap Rate / Forecast</div>
+            <div className="mt-1 font-mono text-base font-bold text-sky-300">
+              {state.agCapRate != null ? `${state.agCapRate}%` : '—'}
+            </div>
+            <div className="mt-0.5 text-[10px] text-slate-400">
+              26–29 Fcst:{' '}
+              <span className={(state.farmForecastExcess ?? 0) >= 0 ? 'text-emerald-400' : 'text-rose-400'}>
+                {state.farmForecastExcess != null ? `${fmtPct(state.farmForecastExcess, true, 1)}/yr` : '—'}
+              </span>
+            </div>
+          </div>
+
+          <div className="rounded-xl border border-slate-800 bg-slate-900/70 p-2.5">
+            <div className="text-[10px] text-slate-400">2025 Res. Land $/Ac</div>
+            <div className="mt-1 font-mono text-base font-bold text-amber-300">
               {state.latestResPerAcre ? fmtUsd(state.latestResPerAcre, true) : '—'}
             </div>
             <div className="mt-0.5 text-[10px] text-slate-500">
-              {state.latestLandShare ? `Land Share: ${state.latestLandShare}%` : 'FHFA WP 19-01'}
+              {state.latestLandShare ? `Land Share: ${state.latestLandShare}%` : 'FHFA'}
             </div>
           </div>
 
-          <div className="rounded-xl border border-slate-800 bg-slate-900/70 p-3">
-            <div className="text-[10px] text-slate-400">Pop-Weighted Forecast</div>
-            <div
-              className={`mt-1 font-mono text-base font-bold ${
-                (state.forecastExcessCagr ?? 0) >= 0 ? 'text-emerald-400' : 'text-rose-400'
-              }`}
-            >
+          <div className="rounded-xl border border-slate-800 bg-slate-900/70 p-2.5">
+            <div className="text-[10px] text-slate-400">Res. Forecast / Mig</div>
+            <div className={`mt-1 font-mono text-base font-bold ${(state.forecastExcessCagr ?? 0) >= 0 ? 'text-emerald-400' : 'text-rose-400'}`}>
               {state.forecastExcessCagr !== null ? `${fmtPct(state.forecastExcessCagr, true, 2)}/yr` : '—'}
             </div>
-          </div>
-
-          <div className="rounded-xl border border-slate-800 bg-slate-900/70 p-3">
-            <div className="text-[10px] text-slate-400">Net Domestic Migration</div>
-            <div
-              className={`mt-1 font-mono text-base font-bold ${
-                (state.domMigRate ?? 0) >= 0 ? 'text-sky-300' : 'text-rose-300'
-              }`}
-            >
-              {state.domMigRate !== null ? `${fmtPct(state.domMigRate, true, 2)}/yr` : '—'}
+            <div className="mt-0.5 text-[10px] text-slate-500">
+              Mig: {fmtPct(state.domMigRate, true, 2)}/yr
             </div>
           </div>
         </div>
 
-        {/* 77-Year State Farmland Chart */}
         {farmSeries.length > 0 && (
           <div className="rounded-xl border border-slate-800 bg-slate-900/60 p-3">
             <div className="mb-1 flex items-center justify-between">
-              <h3 className="text-xs font-semibold text-slate-200">
-                USDA Farmland Value per Acre (1950–2026)
-              </h3>
-              <span className="text-[10px] text-slate-500">{useReal ? `Real ${national.cpiBaseYear}$` : 'Nominal $'}</span>
+              <h3 className="text-xs font-semibold text-slate-200">USDA Farmland $/Acre (1950–2026)</h3>
+              <span className="text-[10px] text-slate-500">{useReal ? `Real ${national.cpiBaseYear}$` : 'Nominal'}</span>
             </div>
             <TimeSeriesChart
-              height={175}
+              height={165}
               series={[{ id: `st-farm-${state.fips}`, name: 'Farmland $/ac', color: '#10b981', data: farmSeries, area: true }]}
               yFormat={(v) => fmtUsd(v, true)}
               annotations={[{ x: 1981, label: '80s Crisis' }]}
@@ -444,24 +529,20 @@ export const RegionInspector: React.FC<RegionInspectorProps> = ({
           </div>
         )}
 
-        {/* Residential Land Chart */}
         {resSeries.length > 0 && (
           <div className="rounded-xl border border-slate-800 bg-slate-900/60 p-3">
             <div className="mb-1 flex items-center justify-between">
-              <h3 className="text-xs font-semibold text-slate-200">
-                FHFA Residential Land $/Acre (2012–2025)
-              </h3>
-              <span className="text-[10px] text-slate-500">{useReal ? `Real ${national.cpiBaseYear}$` : 'Nominal $'}</span>
+              <h3 className="text-xs font-semibold text-slate-200">FHFA Residential Land $/Acre (2012–2025)</h3>
+              <span className="text-[10px] text-slate-500">{useReal ? `Real ${national.cpiBaseYear}$` : 'Nominal'}</span>
             </div>
             <TimeSeriesChart
-              height={150}
+              height={145}
               series={[{ id: `st-res-${state.fips}`, name: 'Res. Land $/ac', color: '#f59e0b', data: resSeries, area: true }]}
               yFormat={(v) => fmtUsd(v, true)}
             />
           </div>
         )}
 
-        {/* Top Forecasted Counties in State */}
         {stateTopCounties.length > 0 && (
           <div className="space-y-1.5">
             <div className="text-[11px] font-semibold uppercase tracking-wider text-slate-400">
